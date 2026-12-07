@@ -1,4 +1,6 @@
+import json
 import os
+import re
 from importlib.metadata import version
 from typing import Any, Mapping
 
@@ -12,6 +14,8 @@ USER_AGENT = (
     "(https://github.com/acdh-oeaw/acdh-id-reconciler/issues)"
 )
 WIKIAPI_BASE = "https://www.wikidata.org/w/api.php"
+WIKIDATA_SPARQL_URL = "https://query.wikidata.org/sparql"
+WIKIDATA_SPARQL_BATCH_SIZE = 100
 WIKIAPI_URL = (
     f"{WIKIAPI_BASE}?action=wbgetentities&format=json&props=sitelinks/urls&ids="
 )
@@ -204,3 +208,91 @@ def gnd_to_wikidata_custom(
     if custom_value is not None:
         result["custom"] = custom_value
     return result
+
+
+def batch_reconcile(
+    ids: list[str], provided_id_type: str = "gnd", user_agent: str = USER_AGENT
+) -> dict[str, dict[str, str | None]]:
+    """Reconcile GND, GeoNames or Wikidata IDs via the Wikidata SPARQL endpoint."""
+    if provided_id_type not in {"gnd", "geonames", "wikidata"}:
+        raise ValueError(f"Unsupported identifier type: {provided_id_type}")
+
+    results: dict[str, dict[str, str | None]] = {
+        identifier: {"gnd": None, "wikidata": None, "geonames": None}
+        for identifier in ids
+    }
+    if not ids:
+        return results
+
+    normalized_ids: dict[str, list[str]] = {}
+    for identifier in ids:
+        if not identifier:
+            raise ValueError("Identifiers must not be empty")
+        if provided_id_type == "wikidata":
+            normalized = normalize_wikidata_id(identifier)
+            if not re.fullmatch(r"Q[1-9][0-9]*", normalized):
+                raise ValueError(f"Invalid Wikidata identifier: {identifier}")
+        else:
+            normalized = get_norm_id(identifier) or identifier
+        normalized_ids.setdefault(normalized, []).append(identifier)
+
+    unique_ids = list(normalized_ids)
+    for offset in range(0, len(unique_ids), WIKIDATA_SPARQL_BATCH_SIZE):
+        batch = unique_ids[offset : offset + WIKIDATA_SPARQL_BATCH_SIZE]
+        if provided_id_type == "wikidata":
+            values = " ".join(f"wd:{identifier}" for identifier in batch)
+            match = f"""
+            VALUES ?item {{ {values} }}
+            ?item schema:version ?version .
+            BIND(STRAFTER(STR(?item), "http://www.wikidata.org/entity/") AS ?input)
+            OPTIONAL {{ ?item wdt:P227 ?gnd }}
+            OPTIONAL {{ ?item wdt:P1566 ?geonames }}
+            """
+        else:
+            values = " ".join(json.dumps(identifier) for identifier in batch)
+            prop = "P227" if provided_id_type == "gnd" else "P1566"
+            other = "geonames" if provided_id_type == "gnd" else "gnd"
+            other_prop = "P1566" if provided_id_type == "gnd" else "P227"
+            match = f"""
+            VALUES ?input {{ {values} }}
+            ?item wdt:{prop} ?input .
+            BIND(?input AS ?{provided_id_type})
+            OPTIONAL {{ ?item wdt:{other_prop} ?{other} }}
+            """
+
+        query = f"""
+        PREFIX wd: <http://www.wikidata.org/entity/>
+        PREFIX wdt: <http://www.wikidata.org/prop/direct/>
+        PREFIX schema: <http://schema.org/>
+        SELECT ?input ?item ?gnd ?geonames WHERE {{
+            {match}
+        }}
+        ORDER BY ?input ?item ?gnd ?geonames
+        """
+        response = requests.post(
+            WIKIDATA_SPARQL_URL,
+            data={"query": query},
+            headers={"User-Agent": user_agent, "Accept": "application/sparql-results+json"},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+        response.raise_for_status()
+        bindings = response.json()["results"]["bindings"]
+        matched: set[str] = set()
+        for binding in bindings:
+            normalized = binding["input"]["value"]
+            if normalized in matched:
+                continue
+            matched.add(normalized)
+            gnd = binding.get("gnd", {}).get("value")
+            geonames = binding.get("geonames", {}).get("value")
+            for identifier in normalized_ids[normalized]:
+                results[identifier] = {
+                    "gnd": f"https://d-nb.info/gnd/{gnd}" if gnd is not None else None,
+                    "wikidata": binding["item"]["value"],
+                    "geonames": (
+                        f"https://www.geonames.org/{geonames}"
+                        if geonames is not None
+                        else None
+                    ),
+                }
+    return results

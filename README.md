@@ -25,6 +25,31 @@ identify themselves instead, for example
 `user_agent="MyApp/1.0 (https://example.org/contact)"`. Use a real contact URL
 or email address so Wikimedia can reach the application's operator.
 
+### Batch reconciliation
+
+`batch_reconcile` accepts a list of IDs or URIs and a `provided_id_type` of
+`"gnd"` (the default), `"geonames"`, or `"wikidata"`. It queries the
+Wikidata SPARQL endpoint and returns a dictionary keyed by the original input.
+Values are URIs; unavailable identifiers are `None`. An unmatched input has
+`None` for all three fields. If there are multiple matches, the first ordered
+SPARQL result is returned. Large inputs are sent in batches of up to 100 unique
+normalized IDs; a failed request raises an error rather than returning partial
+results.
+
+```python
+from acdh_id_reconciler import batch_reconcile
+
+results = batch_reconcile(["4074255-6", "https://d-nb.info/gnd/4010858-2"])
+# {
+#     "4074255-6": {
+#         "gnd": "https://d-nb.info/gnd/4074255-6",
+#         "wikidata": "http://www.wikidata.org/entity/Q41329",
+#         "geonames": "https://www.geonames.org/2772400",
+#     },
+#     ...
+# }
+```
+
 ### from GND to WikiData and GeoNames ID
 
 ```python
