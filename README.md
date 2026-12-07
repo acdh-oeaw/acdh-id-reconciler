@@ -19,6 +19,12 @@ uv add acdh-id-reconciler
 
 ## use
 
+Requests to Wikidata use a User-Agent identifying this package and its issue
+tracker. Applications can pass `user_agent` to any reconciliation function to
+identify themselves instead, for example
+`user_agent="MyApp/1.0 (https://example.org/contact)"`. Use a real contact URL
+or email address so Wikimedia can reach the application's operator.
+
 ### from GND to WikiData and GeoNames ID
 
 ```python

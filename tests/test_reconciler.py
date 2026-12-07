@@ -1,4 +1,7 @@
 import unittest
+from importlib.metadata import version
+from unittest.mock import patch
+
 from acdh_id_reconciler import (
     gnd_to_geonames,
     gnd_to_wikidata,
@@ -123,6 +126,49 @@ class TestTestTest(unittest.TestCase):
 
     def tearDown(self):
         """Tear down test fixtures, if any."""
+
+    @patch("acdh_id_reconciler.requests.get")
+    def test_wikidata_user_agent(self, get):
+        response = get.return_value
+        response.json.side_effect = [
+            {"query": {"search": [{"title": "Q41329"}]}},
+            {
+                "entities": {
+                    "Q1186567": {
+                        "sitelinks": {
+                            "dewiki": {"url": "https://de.wikipedia.org/wiki/Test"}
+                        }
+                    }
+                }
+            },
+        ]
+        gnd_to_wikidata("4074255-6")
+        wikidata_to_wikipedia("Q1186567")
+        for call in get.call_args_list:
+            user_agent = call.kwargs["headers"]["User-Agent"]
+            self.assertIn(f"acdh-id-reconciler/{version('acdh-id-reconciler')}", user_agent)
+            self.assertIn("https://github.com/acdh-oeaw/acdh-id-reconciler/issues", user_agent)
+
+    @patch("acdh_id_reconciler.requests.get")
+    def test_custom_user_agent_is_preserved(self, get):
+        get.return_value.json.side_effect = [
+            {"query": {"search": []}},
+            {
+                "entities": {
+                    "Q1186567": {
+                        "sitelinks": {
+                            "dewiki": {"url": "https://de.wikipedia.org/wiki/Test"}
+                        }
+                    }
+                }
+            },
+        ]
+        gnd_to_wikidata("4074255-6", user_agent="Example/1.0 (contact@example.org)")
+        wikidata_to_wikipedia("Q1186567", user_agent="Example/1.0 (contact@example.org)")
+        for call in get.call_args_list:
+            self.assertEqual(
+                call.kwargs["headers"]["User-Agent"], "Example/1.0 (contact@example.org)"
+            )
 
     def test_001_gnd_to_geonames(self):
         for x in DATA:
