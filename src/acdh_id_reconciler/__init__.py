@@ -1,4 +1,5 @@
 import os
+from importlib.metadata import version
 from typing import Any, Mapping
 
 import requests
@@ -6,7 +7,10 @@ from AcdhArcheAssets.uri_norm_rules import get_norm_id
 
 from .utils import normalize_wikidata_id
 
-USER_AGENT = "acdh-id-reconciler (https://www.oeaw.ac.at/acdh/acdh-ch-home)"
+USER_AGENT = (
+    f"acdh-id-reconciler/{version('acdh-id-reconciler')} "
+    "(https://github.com/acdh-oeaw/acdh-id-reconciler/issues)"
+)
 WIKIAPI_BASE = "https://www.wikidata.org/w/api.php"
 WIKIAPI_URL = (
     f"{WIKIAPI_BASE}?action=wbgetentities&format=json&props=sitelinks/urls&ids="
