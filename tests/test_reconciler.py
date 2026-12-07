@@ -4,15 +4,14 @@ from unittest.mock import Mock, patch
 
 from acdh_id_reconciler import (
     batch_reconcile,
+    geonames_to_gnd,
+    geonames_to_wikidata,
     gnd_to_geonames,
     gnd_to_wikidata,
     gnd_to_wikidata_custom,
-    geonames_to_gnd,
-    geonames_to_wikidata,
     wikidata_to_wikipedia,
 )
 from acdh_id_reconciler.utils import normalize_wikidata_id
-
 
 WIKIDATA_IDS = [
     {
