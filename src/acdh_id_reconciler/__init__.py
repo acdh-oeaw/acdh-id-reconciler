@@ -1,8 +1,9 @@
 import json
 import os
 import re
+from collections.abc import Mapping
 from importlib.metadata import version
-from typing import Any, Mapping
+from typing import Any
 
 import requests
 from AcdhArcheAssets.uri_norm_rules import get_norm_id
@@ -23,7 +24,7 @@ WIKIAPI_URL = (
 REQUEST_TIMEOUT_SECONDS = float(
     os.getenv("ACDH_ID_RECONCILER_REQUEST_TIMEOUT_SECONDS", "30")
 )
-DEBUG = os.getenv("ACDH_ID_RECONCILER_DEBUG", False)
+DEBUG = os.getenv("ACDH_ID_RECONCILER_DEBUG")
 ReconciliationResult = dict[str, str]
 
 
@@ -272,7 +273,10 @@ def batch_reconcile(
         response = requests.post(
             WIKIDATA_SPARQL_URL,
             data={"query": query},
-            headers={"User-Agent": user_agent, "Accept": "application/sparql-results+json"},
+            headers={
+                "User-Agent": user_agent,
+                "Accept": "application/sparql-results+json",
+            },
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
