@@ -1,8 +1,9 @@
 import unittest
 from importlib.metadata import version
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from acdh_id_reconciler import (
+    batch_reconcile,
     gnd_to_geonames,
     gnd_to_wikidata,
     gnd_to_wikidata_custom,
@@ -211,3 +212,144 @@ class TestTestTest(unittest.TestCase):
             custom = "P6194"
             result = gnd_to_wikidata_custom(x[0], custom)
             self.assertEqual(result, x[1])
+
+    @patch("acdh_id_reconciler.requests.post")
+    def test_batch_reconcile_gnd(self, post):
+        post.return_value.json.return_value = {
+            "results": {
+                "bindings": [
+                    {
+                        "input": {"value": "4074255-6"},
+                        "item": {"value": "http://www.wikidata.org/entity/Q41329"},
+                        "gnd": {"value": "4074255-6"},
+                        "geonames": {"value": "2772400"},
+                    },
+                    {
+                        "input": {"value": "4074255-6"},
+                        "item": {"value": "http://www.wikidata.org/entity/Q999"},
+                        "gnd": {"value": "4074255-6"},
+                    },
+                ]
+            }
+        }
+        uri = "http://d-nb.info/gnd/4074255-6/"
+        result = batch_reconcile([uri, "4074255-6", "missing"])
+        expected = {
+            "gnd": "https://d-nb.info/gnd/4074255-6",
+            "wikidata": "http://www.wikidata.org/entity/Q41329",
+            "geonames": "https://www.geonames.org/2772400",
+        }
+        self.assertEqual(result[uri], expected)
+        self.assertEqual(result["4074255-6"], expected)
+        self.assertEqual(
+            result["missing"], {"gnd": None, "wikidata": None, "geonames": None}
+        )
+        kwargs = post.call_args.kwargs
+        self.assertIn('VALUES ?input { "4074255-6" "missing" }', kwargs["data"]["query"])
+        self.assertIn("?item wdt:P227 ?input", kwargs["data"]["query"])
+        self.assertIn("OPTIONAL { ?item wdt:P1566 ?geonames }", kwargs["data"]["query"])
+        self.assertEqual(kwargs["headers"]["Accept"], "application/sparql-results+json")
+        post.return_value.raise_for_status.assert_called_once()
+
+    @patch("acdh_id_reconciler.requests.post")
+    def test_batch_reconcile_geonames_and_wikidata(self, post):
+        cases = [
+            (
+                "geonames",
+                "https://www.geonames.org/2761369",
+                "2761369",
+                'VALUES ?input { "2761369" }',
+                "?item wdt:P1566 ?input",
+                {"geonames": {"value": "2761369"}},
+                {"gnd": None, "wikidata": "http://www.wikidata.org/entity/Q1741",
+                 "geonames": "https://www.geonames.org/2761369"},
+            ),
+            (
+                "wikidata",
+                "https://www.wikidata.org/wiki/Q1741/",
+                "Q1741",
+                "VALUES ?item { wd:Q1741 }",
+                "?item schema:version ?version",
+                {"gnd": {"value": "4066009-6"}},
+                {"gnd": "https://d-nb.info/gnd/4066009-6",
+                 "wikidata": "http://www.wikidata.org/entity/Q1741", "geonames": None},
+            ),
+        ]
+        for id_type, identifier, normalized, values, match, claims, expected in cases:
+            with self.subTest(id_type=id_type):
+                post.return_value.json.return_value = {
+                    "results": {
+                        "bindings": [{
+                            "input": {"value": normalized},
+                            "item": {"value": "http://www.wikidata.org/entity/Q1741"},
+                            **claims,
+                        }]
+                    }
+                }
+                self.assertEqual(
+                    batch_reconcile([identifier], id_type, user_agent="Test/1.0"),
+                    {identifier: expected},
+                )
+                kwargs = post.call_args.kwargs
+                self.assertIn(values, kwargs["data"]["query"])
+                self.assertIn(match, kwargs["data"]["query"])
+                self.assertEqual(kwargs["headers"]["User-Agent"], "Test/1.0")
+
+    @patch("acdh_id_reconciler.requests.post")
+    def test_batch_reconcile_empty_invalid_and_escaped(self, post):
+        self.assertEqual(batch_reconcile([]), {})
+        with self.assertRaises(ValueError):
+            batch_reconcile([], "other")
+        with self.assertRaises(ValueError):
+            batch_reconcile([""], "gnd")
+        with self.assertRaises(ValueError):
+            batch_reconcile(["Q1 } ?s ?p ?o"], "wikidata")
+        post.assert_not_called()
+        post.return_value.json.return_value = {"results": {"bindings": []}}
+        batch_reconcile(['a"b\nc'])
+        self.assertIn(r'"a\"b\nc"', post.call_args.kwargs["data"]["query"])
+
+    @patch("acdh_id_reconciler.requests.post")
+    def test_batch_reconcile_surfaces_request_errors(self, post):
+        post.return_value.raise_for_status.side_effect = RuntimeError("request failed")
+        with self.assertRaisesRegex(RuntimeError, "request failed"):
+            batch_reconcile(["Q1"], "wikidata")
+
+    @patch("acdh_id_reconciler.requests.post")
+    def test_batch_reconcile_splits_unique_ids(self, post):
+        first = Mock()
+        second = Mock()
+        first.json.return_value = {"results": {"bindings": [{
+            "input": {"value": "1000"},
+            "item": {"value": "http://www.wikidata.org/entity/Q1"},
+            "gnd": {"value": "1000"},
+        }]}}
+        second.json.return_value = {"results": {"bindings": [{
+            "input": {"value": "1100"},
+            "item": {"value": "http://www.wikidata.org/entity/Q2"},
+            "gnd": {"value": "1100"},
+        }]}}
+        post.side_effect = [first, second]
+        ids = [str(number) for number in range(1000, 1101)]
+        alias = "https://d-nb.info/gnd/1000"
+        result = batch_reconcile([*ids, alias])
+        self.assertEqual(post.call_count, 2)
+        first_query = post.call_args_list[0].kwargs["data"]["query"]
+        second_query = post.call_args_list[1].kwargs["data"]["query"]
+        self.assertIn('"1000"', first_query)
+        self.assertIn('"1099"', first_query)
+        self.assertNotIn('"1100"', first_query)
+        self.assertIn('VALUES ?input { "1100" }', second_query)
+        self.assertEqual(result[alias], result["1000"])
+        self.assertEqual(result["1100"]["wikidata"], "http://www.wikidata.org/entity/Q2")
+        self.assertEqual(result["1099"]["wikidata"], None)
+
+    @patch("acdh_id_reconciler.requests.post")
+    def test_batch_reconcile_surfaces_later_batch_failure(self, post):
+        first = Mock()
+        first.json.return_value = {"results": {"bindings": []}}
+        second = Mock()
+        second.raise_for_status.side_effect = RuntimeError("second batch failed")
+        post.side_effect = [first, second]
+        with self.assertRaisesRegex(RuntimeError, "second batch failed"):
+            batch_reconcile([f"Q{number}" for number in range(1, 102)], "wikidata")
